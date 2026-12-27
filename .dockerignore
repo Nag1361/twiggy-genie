@@ -1,0 +1,8 @@
+.git
+.venv
+.env
+__pycache__
+state
+data/*.json
+data/*.csv
+*.db
