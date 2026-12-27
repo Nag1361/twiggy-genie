@@ -2,6 +2,8 @@
 The oracle checks actual cart/order data, not an LLM's self-report."""
 from __future__ import annotations
 import argparse
+import gc
+import shutil
 from contextlib import contextmanager
 import json
 import os
@@ -18,11 +20,12 @@ import commerce as c
 ROOT=Path(__file__).parent
 @contextmanager
 def local_server():
-    with tempfile.TemporaryDirectory() as tmp:
+    tmp=tempfile.mkdtemp(prefix="twiggy-eval-")
+    try:
         sock=socket.socket();sock.bind(("127.0.0.1",0));port=sock.getsockname()[1];sock.close()
         url=f"http://127.0.0.1:{port}"
         env={**os.environ,"PORT":str(port),"PUBLIC_URL":url,"INTERNAL_MCP_URL":url+"/mcp","TWIGGY_DB":str(Path(tmp)/"test.db")}
-        with open(Path(tmp)/"server.log","w+") as log:
+        with open(Path(tmp)/"server.log","w+", encoding="utf-8") as log:
             process=subprocess.Popen([sys.executable,"-m","uvicorn","app:app","--host","127.0.0.1","--port",str(port)],cwd=ROOT,env=env,stdout=log,stderr=log)
             try:
                 with httpx.Client(trust_env=False,timeout=2) as client:
@@ -39,6 +42,10 @@ def local_server():
                 process.terminate()
                 try:process.wait(5)
                 except subprocess.TimeoutExpired:process.kill();process.wait()
+        gc.collect()
+    finally:
+        gc.collect()
+        shutil.rmtree(tmp,ignore_errors=True)
 
 def chat(client,token,message):
     with client.stream("POST","/api/chat",headers={"Authorization":"Bearer "+token},json={"message":message}) as res:
@@ -159,6 +166,6 @@ if __name__=="__main__":
     if args.base_url:report=run(args.base_url.rstrip("/"),args.count)
     else:
         with local_server() as (url,db):report=run(url,args.count)
-    Path(args.report).write_text(json.dumps(report,indent=2,ensure_ascii=False)+"\n")
+    Path(args.report).write_text(json.dumps(report,indent=2,ensure_ascii=False)+"\n",encoding="utf-8")
     print(json.dumps({k:v for k,v in report.items() if k!="results"},indent=2))
     sys.exit(0 if report["passed"]==report["cases"] and report["constraint_violations"]==0 else 1)

@@ -3,6 +3,14 @@ const $=id=>document.getElementById(id);
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n};
 let speakReplies=false;
 let token=sessionStorage.getItem("twiggy-token")||"",profile=null,cart=null,busy=false,mode="signup",eventController=null,lastOrder=null,toastTimer=null;
+const savedTheme=localStorage.getItem("twiggy-theme");
+const preferredTheme=savedTheme||(window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");
+document.documentElement.dataset.theme=preferredTheme;
+const syncThemeButton=()=>{
+  const dark=document.documentElement.dataset.theme==="dark";
+  $("themeToggle").setAttribute("aria-label",dark?"Switch to light mode":"Switch to dark mode");
+  $("themeToggle").textContent=dark?"☀":"☾";
+};
 const dietNames={veg:"Vegetarian",jain:"Jain",eggetarian:"Eggetarian",nonveg:"Non-vegetarian"};
 const money=n=>"₹"+Number(n).toLocaleString("en-IN");
 function toast(message){$("toast").textContent=message;$("toast").hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$("toast").hidden=true,4000)}
@@ -23,7 +31,21 @@ function renderOrder(order,announce=true){if(lastOrder&&lastOrder.order_id!==ord
 async function consumeSSE(response,callback){if(!response.ok)throw Error("Server request failed ("+response.status+")");const reader=response.body.getReader(),decoder=new TextDecoder();let buf="";try{while(true){const {done,value}=await reader.read();if(done)break;buf+=decoder.decode(value,{stream:true});let ix;while((ix=buf.indexOf("\n\n"))>=0){const event=buf.slice(0,ix);buf=buf.slice(ix+2);const data=event.split("\n").filter(x=>x.startsWith("data:")).map(x=>x.slice(5).trim()).join("\n");if(data)callback(JSON.parse(data))}}}finally{reader.releaseLock()}}
 async function listenOrders(signal){try{while(!signal.aborted){try{const res=await fetch("/api/events",{headers:{Authorization:"Bearer "+token},signal});await consumeSSE(res,event=>{if(event.type==="order")renderOrder(event.order)})}catch(e){if(signal.aborted)return}await new Promise(r=>setTimeout(r,2500))}}catch{}}
 function scroll(){const messages=$("messages");messages.scrollTop=messages.scrollHeight}
-function appendMessage(role,content){$("welcome")?.remove();const row=el("div","message "+role),bubble=el("div","bubble",content);if(role==="assistant"){const body=el("div","assistant-body");body.append(bubble);row.append(el("div","mini-avatar","✳"),body);$("messages").append(row);scroll();return {bubble,body}}row.append(bubble);$("messages").append(row);scroll();return {bubble}}
+function appendMessage(role,content){
+  $("welcome")?.remove();
+  const row=el("div","message "+role),bubble=el("div","bubble",content);
+  if(role==="assistant"){
+    if(content==="Finding your best match…"){
+      bubble.textContent="";
+      bubble.classList.add("typing");
+      bubble.setAttribute("aria-label","Genie is thinking");
+      bubble.append(el("span","typing-dot"),el("span","typing-dot"),el("span","typing-dot"));
+    }
+    const body=el("div","assistant-body");
+    body.append(bubble);row.append(el("div","mini-avatar","✳"),body);$("messages").append(row);scroll();return {bubble,body};
+  }
+  row.append(bubble);$("messages").append(row);scroll();return {bubble};
+}
 function renderText(container,text){container.replaceChildren();const parts=text.split("**");parts.forEach((p,i)=>container.append(i%2?el("strong","",p):document.createTextNode(p)))}
 async function send(message){message=message.trim();if(!message||busy)return;if(!token){showProfile("signup");return}busy=true;$("messageInput").value="";$("sendButton").disabled=true;$("confirmationActions").hidden=true;if(cart)renderCart(cart);appendMessage("user",message);const {bubble,body}=appendMessage("assistant","Finding your best match…");const trace=el("details","trace"),sum=el("summary","","Tool activity"),traceList=el("div","trace-list");trace.append(sum,traceList);body.append(trace);trace.open=true;let responseText="",num=0,activeRow=null;try{const res=await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+token},body:JSON.stringify({message})});await consumeSSE(res,event=>{if(event.type==="tool_start"){num++;sum.textContent=num+" MCP tool call"+(num===1?"":"s");activeRow=el("div","trace-row");activeRow.append(el("b","",event.name),el("span","","Running…"));traceList.append(activeRow)}else if(event.type==="tool_end"){if(activeRow){activeRow.lastChild.textContent=(event.ok?"✓ ":"! ")+event.summary+" · "+event.ms+"ms";if(!event.ok)activeRow.lastChild.className="fail"}}else if(event.type==="delta"){responseText+=event.text;renderText(bubble,responseText)}else if(event.type==="cart")renderCart(event.cart);else if(event.type==="order")renderOrder(event.order);else if(event.type==="done"){trace.open=false;if(!num)trace.hidden=true;renderText(bubble,event.result.text);if(event.result.outcome==="preview"||event.result.outcome==="extra_confirmation"){$("confirmationActions").hidden=false;$("confirmYes").textContent=event.result.outcome==="extra_confirmation"?"Yes, approve amount":"Yes, confirm order"}if(event.result.cart)renderCart(event.result.cart);if(speakReplies&&"speechSynthesis" in window){speechSynthesis.cancel();const utterance=new SpeechSynthesisUtterance(event.result.text.replaceAll("**",""));utterance.lang="en-IN";speechSynthesis.speak(utterance)}}else if(event.type==="error")bubble.textContent=event.message;scroll()})}catch(e){bubble.textContent="Something went wrong. "+e.message}finally{busy=false;$("sendButton").disabled=false;if(cart)renderCart(cart);$("messageInput").focus();scroll()}}
 $("composer").addEventListener("submit",e=>{e.preventDefault();send($("messageInput").value)});document.querySelectorAll("[data-prompt]").forEach(b=>b.addEventListener("click",()=>send(b.dataset.prompt)));
@@ -43,3 +65,10 @@ if(!SpeechRecognition){$("micButton").disabled=true;$("micButton").title="Voice 
 }
 if(!("speechSynthesis" in window))$("voiceToggle").disabled=true;
 $("voiceToggle").onclick=()=>{speakReplies=!speakReplies;$("voiceToggle").setAttribute("aria-pressed",String(speakReplies));$("voiceToggle").textContent=speakReplies?"🔊":"🔈";if(!speakReplies&&"speechSynthesis" in window)speechSynthesis.cancel();toast(speakReplies?"Genie will read future replies aloud":"Voice replies off")};
+$("themeToggle").onclick=()=>{
+  const next=document.documentElement.dataset.theme==="dark"?"light":"dark";
+  document.documentElement.dataset.theme=next;
+  localStorage.setItem("twiggy-theme",next);
+  syncThemeButton();
+};
+syncThemeButton();
